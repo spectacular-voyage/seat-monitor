@@ -73,11 +73,3 @@ jobs:
           name: coverage-lcov
           path: coverage/lcov.info
           if-no-files-found: error
-
-      - name: Upload coverage to Codecov
-        if: github.event.repository.visibility == 'public'
-        uses: codecov/codecov-action@v7
-        with:
-          files: coverage/lcov.info
-          fail_ci_if_error: true
-          use_oidc: true
