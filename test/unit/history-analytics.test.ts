@@ -935,6 +935,59 @@ describe("historical quota analytics", () => {
     expect(result.fleetThroughput.smoothingWindowMinutes).toBe(60);
   });
 
+  it("carries each account's latest burn rate forward between its readings, up to 30 minutes", () => {
+    // Two accounts refreshing every 15 minutes, offset by 5: each 1-min bucket holds a fresh reading of only one of them.
+    const series = (
+      alias: string,
+      minutesAgo: readonly number[],
+      values: readonly number[],
+    ): HistoryLimitSeries => ({
+      accountAlias: alias,
+      platform: "Claude",
+      plan: "max",
+      limit: {
+        key: "base.weekly",
+        label: "base.weekly",
+        scope: "window",
+        availability: "available",
+      },
+      points: minutesAgo.map((minutes, index) =>
+        point(minutesBeforeNow(minutes), values[index] ?? 0, null),
+      ),
+    });
+    const build = (extra: HistoryLimitSeries[]) =>
+      buildHistoryAnalytics({
+        snapshots: [
+          claudeSnapshot({ alias: "a@example.com" }),
+          claudeSnapshot({ alias: "b@example.com" }),
+        ],
+        series: [
+          series("a@example.com", [30, 15, 0], [0, 10, 20]),
+          series("b@example.com", [35, 20, 5], [0, 5, 10]),
+          ...extra,
+        ],
+        historyHealth: "ready",
+        nowMilliseconds,
+        fromMilliseconds: nowMilliseconds - 24 * 60 * 60_000,
+        toMilliseconds: nowMilliseconds,
+        requestedResolution: "raw",
+        periodMultiplier: 1,
+        scanIntervalSeconds: 60,
+        timeZone: "America/Los_Angeles",
+      });
+    const latest = (result: ReturnType<typeof build>) =>
+      result.fleetThroughput.vendors
+        .find((vendor) => vendor.platform === "Claude")
+        ?.points.at(-1);
+    // Before the fix the last bucket held only a@ (one account); now b@'s reading 5 minutes ago still counts.
+    expect(latest(build([]))).toEqual(
+      expect.objectContaining({ accountCount: 2 }),
+    );
+    // An account silent for longer than 30 minutes drops out of the total.
+    const stale = build([series("c@example.com", [75, 60, 45], [0, 10, 20])]);
+    expect(latest(stale)).toEqual(expect.objectContaining({ accountCount: 2 }));
+  });
+
   it("keeps small provider regressions in the total burn calculation", () => {
     const active = claudeSnapshot({ alias: "claude-active@example.com" });
     const idle = claudeSnapshot({ alias: "claude-idle@example.com" });

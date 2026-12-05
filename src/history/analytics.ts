@@ -32,6 +32,9 @@ const MAXIMUM_CHART_POINTS = 500;
 const PERIOD_CONTEXT_MULTIPLIER = 1.05;
 const RESET_JITTER_MILLISECONDS = 120_000;
 const THROUGHPUT_RATE_WINDOW_MINUTES = 30;
+// An account's latest burn rate counts in the fleet total until it is this old (Zora/Octavia, Dec 5): some accounts refresh only
+// every ~15 min, so summing only accounts with a fresh reading in each 1-min bucket dropped them and showed about half the burn.
+const BURN_CARRY_MINUTES = 30;
 const THROUGHPUT_MINIMUM_SPAN_MINUTES = 15;
 const DEFAULT_SESSION_WINDOW_MINUTES = 300;
 
@@ -843,17 +846,28 @@ function buildFleetThroughput(
   const vendors = (["Claude", "Codex"] as const).map((platform) => {
     const platformBuckets =
       rateBuckets.get(platform) ?? new Map<number, Map<string, number>>();
+    // Each account's latest rate carries forward between its readings, up to BURN_CARRY_MINUTES.
+    const latest = new Map<string, { at: number; rate: number }>();
     const points = [...platformBuckets.entries()]
       .sort(([left], [right]) => left - right)
-      .map(([observedAt, accountRates]) => ({
-        observedAt: new Date(observedAt).toISOString(),
-        ratePercentPerHour: Number(
-          [...accountRates.values()]
-            .reduce((total, rate) => total + rate, 0)
-            .toFixed(3),
-        ),
-        accountCount: accountRates.size,
-      }));
+      .map(([observedAt, accountRates]) => {
+        for (const [account, rate] of accountRates) {
+          latest.set(account, { at: observedAt, rate });
+        }
+        let total = 0;
+        let accountCount = 0;
+        for (const { at, rate } of latest.values()) {
+          if (observedAt - at <= BURN_CARRY_MINUTES * 60_000) {
+            total += rate;
+            accountCount += 1;
+          }
+        }
+        return {
+          observedAt: new Date(observedAt).toISOString(),
+          ratePercentPerHour: Number(total.toFixed(3)),
+          accountCount,
+        };
+      });
     return {
       platform,
       points: downsample(movingAverageRates(points, smoothingMinutes)),
